@@ -32,6 +32,21 @@ def _csv_reports(input_dir):
     return reports
 
 
+def _merge_columns(existing_columns, new_columns):
+    columns = list(existing_columns)
+    for column in new_columns:
+        if column not in columns:
+            columns.append(column)
+    return columns
+
+
+def _align_rows(rows, columns):
+    for row in rows:
+        for column in columns:
+            row.setdefault(column, "")
+    return rows
+
+
 def load_onestepgps_reports(input_dir=None):
     input_path = Path(input_dir) if input_dir else DEFAULT_INPUT_DIR
     if not input_path.is_dir():
@@ -53,8 +68,8 @@ def load_onestepgps_reports(input_dir=None):
         if table_name not in table_columns:
             table_columns[table_name] = columns
             table_rows[table_name] = []
-        elif columns != table_columns[table_name]:
-            raise ValueError(f"{report} columns do not match earlier {table_name} reports")
+        else:
+            table_columns[table_name] = _merge_columns(table_columns[table_name], columns)
 
         per_file_counts[report.name] = len(rows)
         table_rows[table_name].extend(rows)
@@ -62,6 +77,7 @@ def load_onestepgps_reports(input_dir=None):
     with connect() as connection:
         row_counts = {}
         for table_name in sorted(table_columns):
+            _align_rows(table_rows[table_name], table_columns[table_name])
             row_counts[table_name] = load_table(
                 connection,
                 table_name,
