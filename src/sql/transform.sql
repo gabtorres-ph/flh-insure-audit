@@ -1,88 +1,119 @@
-WITH active_windows AS (
-    SELECT
-        gigs.id AS gig_id,
-        vehicles.vin,
-        gigs.start_datetime,
-        gigs.end_datetime
-    FROM public.gigs
-    JOIN public.vehicles
-        ON vehicles.account = gigs.account
-    WHERE gigs.status <> 'cancelled'
-      AND gigs.employer ILIKE '%uber%'
-      AND gigs.start_datetime IS NOT NULL
-      AND gigs.end_datetime IS NOT NULL
-      AND vehicles.vin IS NOT NULL
-),
-boundaries AS (
-    SELECT
-        active_windows.vin,
-        active_windows.start_datetime AS datetime
-    FROM active_windows
-
-    UNION ALL
-
-    SELECT
-        active_windows.vin,
-        active_windows.end_datetime AS datetime
-    FROM active_windows
-),
-intervals AS (
-    SELECT
-        vin,
-        datetime AS interval_start,
-        LEAD(datetime) OVER (
-            PARTITION BY vin
-            ORDER BY datetime
-        ) AS interval_end
-    FROM (
-        SELECT DISTINCT
-            vin,
-            datetime
-        FROM boundaries
-    ) AS unique_boundaries
-),
-labeled_intervals AS (
-    SELECT
-        intervals.vin,
-        intervals.interval_start,
-        intervals.interval_end,
-        ARRAY_AGG(active_windows.gig_id ORDER BY active_windows.gig_id)
-            FILTER (WHERE active_windows.gig_id IS NOT NULL) AS active_gig_ids,
-        CASE
-            WHEN COUNT(active_windows.vin) > 0
-            THEN 'p1'
-            ELSE 'p2'
-        END AS activity_status
-    FROM intervals
-    LEFT JOIN active_windows
-        ON active_windows.vin = intervals.vin
-       AND active_windows.start_datetime < intervals.interval_end
-       AND active_windows.end_datetime > intervals.interval_start
-    WHERE intervals.interval_end IS NOT NULL
-      AND intervals.interval_start < intervals.interval_end
-    GROUP BY
-        intervals.vin,
-        intervals.interval_start,
-        intervals.interval_end
-)
+WITH
+	ACTIVE_WINDOWS AS (
+		SELECT
+			GIGS.ID AS GIG_ID,
+			VEHICLES.VIN,
+			GIGS.START_DATETIME,
+			GIGS.END_DATETIME
+		FROM
+			PUBLIC.GIGS
+			JOIN PUBLIC.VEHICLES ON VEHICLES.ACCOUNT = GIGS.ACCOUNT
+		WHERE
+			-- todo filter out gigs before july
+			-- todo filter out vehicles not part of list
+			GIGS.STATUS <> 'cancelled'
+			AND GIGS.EMPLOYER ILIKE '%uber%'
+			AND GIGS.START_DATETIME >= '2026-07-01'
+			-- AND GIGS.END_DATETIME IS NOT NULL
+			AND VEHICLES.VIN IN (
+				'2C4RC1GG9JR108728',
+				'JTMWFREV7HD102014',
+				'4T1R11AK2RU260024',
+				'JTMWFREV7HD102014',
+				'3GN7DSRP6SS156688',
+				'2T2ZK1BA3BC041496',
+				'3PCAJ5BAXNF109529',
+				'JN1BJ1AV8MW566967'
+			)
+	),
+	BOUNDARIES AS (
+		SELECT
+			ACTIVE_WINDOWS.VIN,
+			ACTIVE_WINDOWS.START_DATETIME AS DATETIME
+		FROM
+			ACTIVE_WINDOWS
+		UNION ALL
+		SELECT
+			ACTIVE_WINDOWS.VIN,
+			ACTIVE_WINDOWS.END_DATETIME AS DATETIME
+		FROM
+			ACTIVE_WINDOWS
+	),
+	INTERVALS AS (
+		SELECT
+			VIN,
+			DATETIME AS INTERVAL_START,
+			LEAD(DATETIME) OVER (
+				PARTITION BY
+					VIN
+				ORDER BY
+					DATETIME
+			) AS INTERVAL_END
+		FROM
+			(
+				SELECT DISTINCT
+					VIN,
+					DATETIME
+				FROM
+					BOUNDARIES
+			) AS UNIQUE_BOUNDARIES
+	),
+	LABELED_INTERVALS AS (
+		SELECT
+			INTERVALS.VIN,
+			INTERVALS.INTERVAL_START,
+			INTERVALS.INTERVAL_END,
+			ARRAY_AGG(
+				ACTIVE_WINDOWS.GIG_ID
+				ORDER BY
+					ACTIVE_WINDOWS.GIG_ID
+			) FILTER (
+				WHERE
+					ACTIVE_WINDOWS.GIG_ID IS NOT NULL
+			) AS ACTIVE_GIG_IDS,
+			CASE
+				WHEN COUNT(ACTIVE_WINDOWS.VIN) > 0 THEN 'p2'
+				ELSE 'p1'
+			END AS ACTIVITY_STATUS
+		FROM
+			INTERVALS
+			LEFT JOIN ACTIVE_WINDOWS ON ACTIVE_WINDOWS.VIN = INTERVALS.VIN
+			AND ACTIVE_WINDOWS.START_DATETIME < INTERVALS.INTERVAL_END
+			AND ACTIVE_WINDOWS.END_DATETIME > INTERVALS.INTERVAL_START
+		WHERE
+			INTERVALS.INTERVAL_END IS NOT NULL
+			AND INTERVALS.INTERVAL_START < INTERVALS.INTERVAL_END
+		GROUP BY
+			INTERVALS.VIN,
+			INTERVALS.INTERVAL_START,
+			INTERVALS.INTERVAL_END
+	),
+	JOINED AS (
+		SELECT
+			LABELED_INTERVALS.VIN,
+			LABELED_INTERVALS.INTERVAL_START,
+			LABELED_INTERVALS.INTERVAL_END,
+			LABELED_INTERVALS.ACTIVITY_STATUS,
+			LABELED_INTERVALS.ACTIVE_GIG_IDS,
+			DRIVE_DETAIL_BREAKDOWN.TIME AS GPS_TIME,
+			DRIVE_DETAIL_BREAKDOWN.STATUS AS GPS_STATUS,
+			DRIVE_DETAIL_BREAKDOWN.LAT_LNG,
+			DRIVE_DETAIL_BREAKDOWN.SPEED_MPH,
+			DRIVE_DETAIL_BREAKDOWN.DISTANCE_TRAVELED_MI,
+			DRIVE_DETAIL_BREAKDOWN.ODOMETER_MI
+		FROM
+			LABELED_INTERVALS
+			LEFT JOIN PUBLIC.DRIVE_DETAIL_BREAKDOWN ON DRIVE_DETAIL_BREAKDOWN.VIN = LABELED_INTERVALS.VIN
+			AND DRIVE_DETAIL_BREAKDOWN.TIME >= LABELED_INTERVALS.INTERVAL_START
+			AND DRIVE_DETAIL_BREAKDOWN.TIME < LABELED_INTERVALS.INTERVAL_END
+		ORDER BY
+			LABELED_INTERVALS.VIN,
+			LABELED_INTERVALS.INTERVAL_START,
+			DRIVE_DETAIL_BREAKDOWN.TIME
+	)
 SELECT
-    labeled_intervals.vin,
-    labeled_intervals.interval_start,
-    labeled_intervals.interval_end,
-    labeled_intervals.activity_status,
-    labeled_intervals.active_gig_ids,
-    drive_detail_breakdown.time AS gps_time,
-    drive_detail_breakdown.status AS gps_status,
-    drive_detail_breakdown.lat_lng,
-    drive_detail_breakdown.speed_mph,
-    drive_detail_breakdown.distance_traveled_mi,
-    drive_detail_breakdown.odometer_mi
-FROM labeled_intervals
-LEFT JOIN public.drive_detail_breakdown
-    ON drive_detail_breakdown.device = labeled_intervals.vin
-   AND drive_detail_breakdown.time >= labeled_intervals.interval_start
-   AND drive_detail_breakdown.time < labeled_intervals.interval_end
-ORDER BY
-    labeled_intervals.vin,
-    labeled_intervals.interval_start,
-    drive_detail_breakdown.time;
+	*
+FROM
+	JOINED
+WHERE
+	LAT_LNG IS NOT NULL
