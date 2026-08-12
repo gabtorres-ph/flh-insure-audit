@@ -50,8 +50,8 @@ labeled_intervals AS (
             FILTER (WHERE active_windows.gig_id IS NOT NULL) AS active_gig_ids,
         CASE
             WHEN COUNT(active_windows.vin) > 0
-            THEN 'active'
-            ELSE 'inactive'
+            THEN 'p1'
+            ELSE 'p2'
         END AS activity_status
     FROM intervals
     LEFT JOIN active_windows
